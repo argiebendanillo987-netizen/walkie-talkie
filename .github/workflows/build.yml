@@ -28,6 +28,9 @@ jobs:
 
       - run: flutter pub get
 
+      - name: Fix sound package Android version
+        run: sed -i -E 's/compileSdk(Version)?[ =].*/compileSdkVersion 36/' ~/.pub-cache/hosted/pub.dev/flutter_pcm_sound-*/android/build.gradle
+
       - run: |
           set -o pipefail
           flutter build apk --release 2>&1 | tee build.log
