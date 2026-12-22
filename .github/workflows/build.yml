@@ -26,7 +26,7 @@ jobs:
         run: |
           sed -i 's#<application#<uses-permission android:name="android.permission.RECORD_AUDIO"/><uses-permission android:name="android.permission.INTERNET"/><application#' android/app/src/main/AndroidManifest.xml
 
-      - run: flutter pub gets
+      - run: flutter pub get
 
       - run: |
           set -o pipefail
