@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:record/record.dart';
@@ -28,8 +27,9 @@ class TalkScreen extends StatefulWidget {
 
 class _TalkScreenState extends State<TalkScreen> {
   final _recorder = AudioRecorder();
-  final _ipController = TextEditingController();
   RawDatagramSocket? _socket;
+  final Set<String> _myIps = {};
+  final Set<InternetAddress> _targets = {};
   bool _talking = false;
 
   @override
@@ -38,14 +38,30 @@ class _TalkScreenState extends State<TalkScreen> {
     _setup();
   }
 
+  Future<void> _findNetworks() async {
+    _myIps.clear();
+    _targets.clear();
+    final list =
+        await NetworkInterface.list(type: InternetAddressType.IPv4);
+    for (final net in list) {
+      for (final a in net.addresses) {
+        _myIps.add(a.address);
+        final p = a.address.split('.');
+        _targets.add(InternetAddress('${p[0]}.${p[1]}.${p[2]}.255'));
+      }
+    }
+  }
+
   Future<void> _setup() async {
     await Permission.microphone.request();
     FlutterPcmSound.setup(sampleRate: kSampleRate, channelCount: 1);
+    await _findNetworks();
     _socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, kPort);
+    _socket!.broadcastEnabled = true;
     _socket!.listen((event) {
       if (event == RawSocketEvent.read) {
         final d = _socket!.receive();
-        if (d != null) {
+        if (d != null && !_myIps.contains(d.address.address)) {
           final samples = d.data.buffer.asInt16List(0, d.data.length ~/ 2);
           FlutterPcmSound.feed(PcmArrayInt16.fromList(samples));
         }
@@ -54,17 +70,19 @@ class _TalkScreenState extends State<TalkScreen> {
   }
 
   Future<void> _startTalking() async {
-    final ip = _ipController.text.trim();
-    if (ip.isEmpty) return;
     setState(() => _talking = true);
+    await _findNetworks();
     final stream = await _recorder.startStream(const RecordConfig(
       encoder: AudioEncoder.pcm16bits,
       sampleRate: kSampleRate,
       numChannels: 1,
     ));
     stream.listen((chunk) {
-      if (_talking) {
-        _socket?.send(chunk, InternetAddress(ip), kPort);
+      if (!_talking) return;
+      for (final target in _targets) {
+        try {
+          _socket?.send(chunk, target, kPort);
+        } catch (_) {}
       }
     });
   }
@@ -78,44 +96,29 @@ class _TalkScreenState extends State<TalkScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: const Color(0xFF0F172A),
-      body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            children: [
-              TextField(
-                controller: _ipController,
-                decoration: const InputDecoration(
-                  labelText: "Other phone's IP address",
-                ),
+      body: Center(
+        child: GestureDetector(
+          onTapDown: (_) => _startTalking(),
+          onTapUp: (_) => _stopTalking(),
+          onTapCancel: _stopTalking,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 150),
+            width: _talking ? 190 : 200,
+            height: _talking ? 190 : 200,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: LinearGradient(
+                colors: _talking
+                    ? [const Color(0xFFFB7185), const Color(0xFFE11D48)]
+                    : [const Color(0xFF38BDF8), const Color(0xFF2563EB)],
               ),
-              const Spacer(),
-              GestureDetector(
-                onTapDown: (_) => _startTalking(),
-                onTapUp: (_) => _stopTalking(),
-                onTapCancel: _stopTalking,
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 150),
-                  width: _talking ? 190 : 200,
-                  height: _talking ? 190 : 200,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    gradient: LinearGradient(
-                      colors: _talking
-                          ? [const Color(0xFFFB7185), const Color(0xFFE11D48)]
-                          : [const Color(0xFF38BDF8), const Color(0xFF2563EB)],
-                    ),
-                  ),
-                  alignment: Alignment.center,
-                  child: Text(
-                    _talking ? 'TALKING' : 'HOLD TO TALK',
-                    style: const TextStyle(
-                        fontSize: 20, fontWeight: FontWeight.w600),
-                  ),
-                ),
-              ),
-              const Spacer(),
-            ],
+            ),
+            alignment: Alignment.center,
+            child: Text(
+              _talking ? 'TALKING' : 'HOLD TO TALK',
+              style:
+                  const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+            ),
           ),
         ),
       ),
