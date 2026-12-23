@@ -259,3 +259,37 @@ class _TalkScreenState extends State<TalkScreen> {
                   shape: BoxShape.circle,
                   gradient: LinearGradient(
                     colors: _talking
+                        ? [const Color(0xFFFB7185), const Color(0xFFE11D48)]
+                        : [const Color(0xFF38BDF8), const Color(0xFF2563EB)],
+                  ),
+                ),
+                alignment: Alignment.center,
+                child: Text(
+                  _talking ? 'TALKING' : 'HOLD TO TALK',
+                  style: const TextStyle(
+                      fontSize: 20, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ),
+            const SizedBox(height: 28),
+            ElevatedButton.icon(
+              onPressed: _sendDing,
+              icon: const Icon(Icons.notifications_active),
+              label: const Text('CALL'),
+              style: ElevatedButton.styleFrom(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 36, vertical: 16),
+                textStyle: const TextStyle(fontSize: 18),
+              ),
+            ),
+            const SizedBox(height: 24),
+            const Text(
+              'Headset button: press once to talk, again to stop',
+              style: TextStyle(color: Colors.white60),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
