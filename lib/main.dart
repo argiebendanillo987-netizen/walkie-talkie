@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -83,6 +84,10 @@ class _TalkScreenState extends State<TalkScreen> {
   bool _busy = false;
   DateTime _lastDing = DateTime(2000);
 
+  final List<int> _pending = [];
+  bool _playing = false;
+  DateTime _lastVoice = DateTime(2000);
+
   @override
   void initState() {
     super.initState();
@@ -119,6 +124,27 @@ class _TalkScreenState extends State<TalkScreen> {
     FlutterPcmSound.feed(PcmArrayInt16.fromList(samples));
   }
 
+  void _onVoice(Uint8List raw) {
+    final now = DateTime.now();
+    if (now.difference(_lastVoice).inMilliseconds > 400) {
+      _playing = false;
+      _pending.clear();
+    }
+    _lastVoice = now;
+    final copy = Uint8List.fromList(raw);
+    final samples = copy.buffer.asInt16List(0, copy.length ~/ 2);
+    if (_playing) {
+      FlutterPcmSound.feed(PcmArrayInt16.fromList(samples));
+      return;
+    }
+    _pending.addAll(samples);
+    if (_pending.length >= 4000) {
+      FlutterPcmSound.feed(PcmArrayInt16.fromList(List<int>.from(_pending)));
+      _pending.clear();
+      _playing = true;
+    }
+  }
+
   Future<void> _setup() async {
     await Permission.microphone.request();
     await Permission.notification.request();
@@ -142,8 +168,7 @@ class _TalkScreenState extends State<TalkScreen> {
           _playDing();
           _handler?.showCall();
         } else {
-          final samples = d.data.buffer.asInt16List(0, d.data.length ~/ 2);
-          FlutterPcmSound.feed(PcmArrayInt16.fromList(samples));
+          _onVoice(d.data);
         }
       }
     });
@@ -234,37 +259,3 @@ class _TalkScreenState extends State<TalkScreen> {
                   shape: BoxShape.circle,
                   gradient: LinearGradient(
                     colors: _talking
-                        ? [const Color(0xFFFB7185), const Color(0xFFE11D48)]
-                        : [const Color(0xFF38BDF8), const Color(0xFF2563EB)],
-                  ),
-                ),
-                alignment: Alignment.center,
-                child: Text(
-                  _talking ? 'TALKING' : 'HOLD TO TALK',
-                  style: const TextStyle(
-                      fontSize: 20, fontWeight: FontWeight.w600),
-                ),
-              ),
-            ),
-            const SizedBox(height: 28),
-            ElevatedButton.icon(
-              onPressed: _sendDing,
-              icon: const Icon(Icons.notifications_active),
-              label: const Text('CALL'),
-              style: ElevatedButton.styleFrom(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 36, vertical: 16),
-                textStyle: const TextStyle(fontSize: 18),
-              ),
-            ),
-            const SizedBox(height: 24),
-            const Text(
-              'Headset button: press once to talk, again to stop',
-              style: TextStyle(color: Colors.white60),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
