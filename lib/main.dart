@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:io';
+import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:record/record.dart';
@@ -8,6 +10,34 @@ const int kPort = 45678;
 const int kSampleRate = 16000;
 
 void main() => runApp(const WalkieApp());
+
+class WalkieHandler extends BaseAudioHandler {
+  final Future<void> Function() onToggle;
+  WalkieHandler(this.onToggle) {
+    mediaItem.add(const MediaItem(
+      id: 'walkie',
+      title: 'Walkie-Talkie',
+      artist: 'Press headset button to talk',
+    ));
+    playbackState.add(PlaybackState(
+      controls: [MediaControl.pause],
+      systemActions: const {
+        MediaAction.play,
+        MediaAction.pause,
+        MediaAction.playPause,
+      },
+      processingState: AudioProcessingState.ready,
+      playing: true,
+    ));
+  }
+
+  @override
+  Future<void> click([MediaButton button = MediaButton.media]) => onToggle();
+  @override
+  Future<void> play() => onToggle();
+  @override
+  Future<void> pause() => onToggle();
+}
 
 class WalkieApp extends StatelessWidget {
   const WalkieApp({super.key});
@@ -28,9 +58,11 @@ class TalkScreen extends StatefulWidget {
 class _TalkScreenState extends State<TalkScreen> {
   final _recorder = AudioRecorder();
   RawDatagramSocket? _socket;
+  StreamSubscription<List<int>>? _sub;
   final Set<String> _myIps = {};
   final Set<InternetAddress> _targets = {};
   bool _talking = false;
+  bool _busy = false;
 
   @override
   void initState() {
@@ -41,8 +73,7 @@ class _TalkScreenState extends State<TalkScreen> {
   Future<void> _findNetworks() async {
     _myIps.clear();
     _targets.clear();
-    final list =
-        await NetworkInterface.list(type: InternetAddressType.IPv4);
+    final list = await NetworkInterface.list(type: InternetAddressType.IPv4);
     for (final net in list) {
       for (final a in net.addresses) {
         _myIps.add(a.address);
@@ -54,6 +85,15 @@ class _TalkScreenState extends State<TalkScreen> {
 
   Future<void> _setup() async {
     await Permission.microphone.request();
+    await Permission.notification.request();
+    await AudioService.init(
+      builder: () => WalkieHandler(_toggle),
+      config: const AudioServiceConfig(
+        androidNotificationChannelId: 'com.walkie.talkie.channel',
+        androidNotificationChannelName: 'Walkie-Talkie',
+        androidStopForegroundOnPause: false,
+      ),
+    );
     FlutterPcmSound.setup(sampleRate: kSampleRate, channelCount: 1);
     await _findNetworks();
     _socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, kPort);
@@ -67,17 +107,33 @@ class _TalkScreenState extends State<TalkScreen> {
         }
       }
     });
+    await Permission.ignoreBatteryOptimizations.request();
+  }
+
+  Future<void> _toggle() async {
+    if (_busy) return;
+    _busy = true;
+    try {
+      if (_talking) {
+        await _stopTalking();
+      } else {
+        await _startTalking();
+      }
+    } finally {
+      _busy = false;
+    }
   }
 
   Future<void> _startTalking() async {
-    setState(() => _talking = true);
+    if (_talking) return;
+    if (mounted) setState(() => _talking = true);
     await _findNetworks();
     final stream = await _recorder.startStream(const RecordConfig(
       encoder: AudioEncoder.pcm16bits,
       sampleRate: kSampleRate,
       numChannels: 1,
     ));
-    stream.listen((chunk) {
+    _sub = stream.listen((chunk) {
       if (!_talking) return;
       for (final target in _targets) {
         try {
@@ -88,7 +144,9 @@ class _TalkScreenState extends State<TalkScreen> {
   }
 
   Future<void> _stopTalking() async {
-    setState(() => _talking = false);
+    if (mounted) setState(() => _talking = false);
+    await _sub?.cancel();
+    _sub = null;
     await _recorder.stop();
   }
 
@@ -97,29 +155,45 @@ class _TalkScreenState extends State<TalkScreen> {
     return Scaffold(
       backgroundColor: const Color(0xFF0F172A),
       body: Center(
-        child: GestureDetector(
-          onTapDown: (_) => _startTalking(),
-          onTapUp: (_) => _stopTalking(),
-          onTapCancel: _stopTalking,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 150),
-            width: _talking ? 190 : 200,
-            height: _talking ? 190 : 200,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              gradient: LinearGradient(
-                colors: _talking
-                    ? [const Color(0xFFFB7185), const Color(0xFFE11D48)]
-                    : [const Color(0xFF38BDF8), const Color(0xFF2563EB)],
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            GestureDetector(
+              onTapDown: (_) {
+                if (!_talking) _toggle();
+              },
+              onTapUp: (_) {
+                if (_talking) _toggle();
+              },
+              onTapCancel: () {
+                if (_talking) _toggle();
+              },
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 150),
+                width: _talking ? 190 : 200,
+                height: _talking ? 190 : 200,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: LinearGradient(
+                    colors: _talking
+                        ? [const Color(0xFFFB7185), const Color(0xFFE11D48)]
+                        : [const Color(0xFF38BDF8), const Color(0xFF2563EB)],
+                  ),
+                ),
+                alignment: Alignment.center,
+                child: Text(
+                  _talking ? 'TALKING' : 'HOLD TO TALK',
+                  style: const TextStyle(
+                      fontSize: 20, fontWeight: FontWeight.w600),
+                ),
               ),
             ),
-            alignment: Alignment.center,
-            child: Text(
-              _talking ? 'TALKING' : 'HOLD TO TALK',
-              style:
-                  const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+            const SizedBox(height: 32),
+            const Text(
+              'Headset button: press once to talk, again to stop',
+              style: TextStyle(color: Colors.white60),
             ),
-          ),
+          ],
         ),
       ),
     );
