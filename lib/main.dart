@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -8,17 +9,15 @@ import 'package:flutter_pcm_sound/flutter_pcm_sound.dart';
 
 const int kPort = 45678;
 const int kSampleRate = 16000;
+const List<int> kDing = [68, 73, 78, 71];
 
 void main() => runApp(const WalkieApp());
 
 class WalkieHandler extends BaseAudioHandler {
   final Future<void> Function() onToggle;
+  Timer? _reset;
   WalkieHandler(this.onToggle) {
-    mediaItem.add(const MediaItem(
-      id: 'walkie',
-      title: 'Walkie-Talkie',
-      artist: 'Press headset button to talk',
-    ));
+    _normal();
     playbackState.add(PlaybackState(
       controls: [MediaControl.pause],
       systemActions: const {
@@ -29,6 +28,24 @@ class WalkieHandler extends BaseAudioHandler {
       processingState: AudioProcessingState.ready,
       playing: true,
     ));
+  }
+
+  void _normal() {
+    mediaItem.add(const MediaItem(
+      id: 'walkie',
+      title: 'Walkie-Talkie',
+      artist: 'Press headset button to talk',
+    ));
+  }
+
+  void showCall() {
+    mediaItem.add(const MediaItem(
+      id: 'walkie',
+      title: 'Someone is calling!',
+      artist: 'Open the app and talk',
+    ));
+    _reset?.cancel();
+    _reset = Timer(const Duration(seconds: 6), _normal);
   }
 
   @override
@@ -59,10 +76,12 @@ class _TalkScreenState extends State<TalkScreen> {
   final _recorder = AudioRecorder();
   RawDatagramSocket? _socket;
   StreamSubscription<List<int>>? _sub;
+  WalkieHandler? _handler;
   final Set<String> _myIps = {};
   final Set<InternetAddress> _targets = {};
   bool _talking = false;
   bool _busy = false;
+  DateTime _lastDing = DateTime(2000);
 
   @override
   void initState() {
@@ -83,10 +102,27 @@ class _TalkScreenState extends State<TalkScreen> {
     }
   }
 
+  bool _isDing(List<int> d) =>
+      d.length == 4 &&
+      d[0] == kDing[0] &&
+      d[1] == kDing[1] &&
+      d[2] == kDing[2] &&
+      d[3] == kDing[3];
+
+  void _playDing() {
+    final n = (kSampleRate * 0.5).toInt();
+    final samples = List<int>.generate(n, (i) {
+      final t = i / kSampleRate;
+      final fade = 1 - i / n;
+      return (sin(2 * pi * 880 * t) * 18000 * fade).toInt();
+    });
+    FlutterPcmSound.feed(PcmArrayInt16.fromList(samples));
+  }
+
   Future<void> _setup() async {
     await Permission.microphone.request();
     await Permission.notification.request();
-    await AudioService.init(
+    _handler = await AudioService.init<WalkieHandler>(
       builder: () => WalkieHandler(_toggle),
       config: const AudioServiceConfig(
         androidNotificationChannelId: 'com.walkie.talkie.channel',
@@ -101,13 +137,35 @@ class _TalkScreenState extends State<TalkScreen> {
     _socket!.listen((event) {
       if (event == RawSocketEvent.read) {
         final d = _socket!.receive();
-        if (d != null && !_myIps.contains(d.address.address)) {
+        if (d == null || _myIps.contains(d.address.address)) return;
+        if (_isDing(d.data)) {
+          _playDing();
+          _handler?.showCall();
+        } else {
           final samples = d.data.buffer.asInt16List(0, d.data.length ~/ 2);
           FlutterPcmSound.feed(PcmArrayInt16.fromList(samples));
         }
       }
     });
     await Permission.ignoreBatteryOptimizations.request();
+  }
+
+  Future<void> _sendDing() async {
+    final now = DateTime.now();
+    if (now.difference(_lastDing).inSeconds < 3) return;
+    _lastDing = now;
+    await _findNetworks();
+    for (final target in _targets) {
+      try {
+        _socket?.send(kDing, target, kPort);
+      } catch (_) {}
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+            content: Text('Call sent'), duration: Duration(seconds: 1)),
+      );
+    }
   }
 
   Future<void> _toggle() async {
@@ -188,7 +246,18 @@ class _TalkScreenState extends State<TalkScreen> {
                 ),
               ),
             ),
-            const SizedBox(height: 32),
+            const SizedBox(height: 28),
+            ElevatedButton.icon(
+              onPressed: _sendDing,
+              icon: const Icon(Icons.notifications_active),
+              label: const Text('CALL'),
+              style: ElevatedButton.styleFrom(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 36, vertical: 16),
+                textStyle: const TextStyle(fontSize: 18),
+              ),
+            ),
+            const SizedBox(height: 24),
             const Text(
               'Headset button: press once to talk, again to stop',
               style: TextStyle(color: Colors.white60),
